@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>EarlySight</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0B1220; color: #F8FAFC; min-height: 100vh; display: flex; flex-direction: column; align-items: center; }
+  .app { width: 100%; max-width: 420px; min-height: 100vh; padding: 20px; display: flex; flex-direction: column; }
+  h1 { font-size: 22px; font-weight: 600; text-align: center; margin-bottom: 8px; }
+  .subtitle { font-size: 14px; color: #94A3B8; text-align: center; margin-bottom: 24px; }
+  .preview-wrap { position: relative; width: 100%; aspect-ratio: 3/4; background: #162033; border-radius: 16px; overflow: hidden; margin-bottom: 16px; }
+  video { width: 100%; height: 100%; object-fit: cover; }
+  .face-guide { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 70%; height: 75%; border: 3px solid #F97316; border-radius: 50%; pointer-events: none; }
+  .progress-ring { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 78%; height: 82%; pointer-events: none; }
+  .progress-ring circle { fill: none; stroke-width: 4; stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; }
+  .progress-bg { stroke: #334155; }
+  .progress-fg { stroke: #F97316; stroke-dasharray: 440; stroke-dashoffset: 440; transition: stroke-dashoffset 0.3s linear; }
+  .rec { position: absolute; top: 16px; left: 16px; background: #EF4444; color: white; padding: 6px 12px; border-radius: 20px; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .rec-dot { width: 8px; height: 8px; background: white; border-radius: 50%; }
+  .quality { position: absolute; top: 16px; right: 16px; display: flex; flex-direction: column; gap: 8px; }
+  .pill { padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; }
+  .pill.green { background: #22C55E; color: #0B1220; }
+  .pill.yellow { background: #EAB308; color: #0B1220; }
+  .pill.red { background: #EF4444; color: white; }
+  .countdown { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); font-size: 48px; font-weight: 700; text-shadow: 0 2px 8px rgba(0,0,0,0.5); }
+  .guidance { text-align: center; font-size: 16px; font-weight: 500; margin-bottom: 16px; min-height: 24px; }
+  .btn { width: 100%; padding: 16px; border: none; border-radius: 12px; font-size: 16px; font-weight: 600; cursor: pointer; }
+  .btn-primary { background: #F97316; color: #0B1220; }
+  .result { text-align: center; padding: 32px 0; }
+  .result h2 { font-size: 48px; margin: 16px 0 8px; }
+  .result p { color: #94A3B8; margin-bottom: 24px; }
+  .disclaimer { font-size: 12px; color: #64748B; text-align: center; margin-top: 24px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div id="start-screen">
+    <h1>EarlySight</h1>
+    <p class="subtitle">30-second facial heart rate scan</p>
+    <p class="guidance">Sit still in good light. Keep your face inside the orange oval.</p>
+    <button class="btn btn-primary" id="start-btn">Start Scan</button>
+    <p class="disclaimer">For wellness awareness only. Not a medical device.</p>
+  </div>
+
+  <div id="scan-screen" class="hidden">
+    <div class="preview-wrap">
+      <video id="video" autoplay playsinline muted></video>
+      <div class="face-guide"></div>
+      <svg class="progress-ring" viewBox="0 0 140 160">
+        <circle class="progress-bg" cx="70" cy="80" r="62"/>
+        <circle class="progress-fg" id="progress-circle" cx="70" cy="80" r="62"/>
+      </svg>
+      <div class="rec"><span class="rec-dot"></span> REC</div>
+      <div class="quality">
+        <div class="pill green" id="pill-face">Face</div>
+        <div class="pill green" id="pill-still">Still</div>
+        <div class="pill green" id="pill-light">Light</div>
+      </div>
+      <div class="countdown" id="countdown">30</div>
+    </div>
+    <div class="guidance" id="guidance">Center your face in the oval</div>
+  </div>
+
+  <div id="result-screen" class="hidden">
+    <div class="result">
+      <p>Scan complete</p>
+      <h2 id="bpm">--</h2>
+      <p>bpm · estimated</p>
+      <p id="quality-note">Signal quality: fair</p>
+      <button class="btn btn-primary" id="done-btn">Done</button>
+    </div>
+    <p class="disclaimer">For wellness awareness only. Not a medical device. Estimate only.</p>
+  </div>
+</div>
+
+<script>
+const video = document.getElementById('video');
+const startBtn = document.getElementById('start-btn');
+const doneBtn = document.getElementById('done-btn');
+const countdownEl = document.getElementById('countdown');
+const guidanceEl = document.getElementById('guidance');
+const progressCircle = document.getElementById('progress-circle');
+const pillFace = document.getElementById('pill-face');
+const pillStill = document.getElementById('pill-still');
+const pillLight = document.getElementById('pill-light');
+const bpmEl = document.getElementById('bpm');
+const qualityNote = document.getElementById('quality-note');
+
+const CIRCUMFERENCE = 2 * Math.PI * 62;
+progressCircle.style.strokeDasharray = CIRCUMFERENCE;
+
+let stream = null;
+let timer = null;
+let secondsLeft = 30;
+let rgbSamples = [];
+let lastFrame = null;
+let motionScore = 0;
+let brightness = 0;
+
+function setPill(el, status) {
+  el.className = 'pill ' + status;
+}
+
+function updateGuidance() {
+  if (brightness < 40) {
+    guidanceEl.textContent = 'Move to better light';
+    setPill(pillLight, 'red');
+  } else if (brightness < 70) {
+    guidanceEl.textContent = 'Light is okay — face the light more';
+    setPill(pillLight, 'yellow');
+  } else {
+    setPill(pillLight, 'green');
+  }
+  if (motionScore > 15) {
+    guidanceEl.textContent = 'Hold still';
+    setPill(pillStill, 'red');
+  } else if (motionScore > 8) {
+    guidanceEl.textContent = 'Try to stay steadier';
+    setPill(pillStill, 'yellow');
+  } else {
+    setPill(pillStill, 'green');
+  }
+  setPill(pillFace, stream ? 'green' : 'red');
+  if (brightness >= 70 && motionScore <= 8) {
+    guidanceEl.textContent = 'Good — keep your face in the oval';
+  }
+}
+
+function sampleFrame() {
+  if (!video.videoWidth) return;
+  const canvas = document.createElement('canvas');
+  const w = 64, h = 64;
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  // Sample center ROI approximating forehead/cheeks
+  const sx = video.videoWidth * 0.3;
+  const sy = video.videoHeight * 0.25;
+  const sw = video.videoWidth * 0.4;
+  const sh = video.videoHeight * 0.4;
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+
+  let r = 0, g = 0, b = 0, sum = 0, count = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    r += data[i];
+    g += data[i+1];
+    b += data[i+2];
+    sum += (data[i] + data[i+1] + data[i+2]) / 3;
+    count++;
+  }
+  rgbSamples.push([r/count, g/count, b/count]);
+  brightness = sum / count;
+
+  if (lastFrame) {
+    let diff = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      diff += Math.abs(data[i] - lastFrame[i]);
+    }
+    motionScore = diff / count;
+  }
+  lastFrame = data;
+  updateGuidance();
+}
+
+// Simple POS (Plane-Orthogonal-to-Skin) approximation
+function computePOS(samples) {
+  if (samples.length < 60) return null;
+  const n = samples.length;
+  let meanR = 0, meanG = 0, meanB = 0;
+  for (const [r,g,b] of samples) { meanR += r; meanG += g; meanB += b; }
+  meanR /= n; meanG /= n; meanB /= n;
+
+  // Temporal normalization
+  const xs = [], ys = [];
+  for (const [r,g,b] of samples) {
+    const Cn = [r/meanR, g/meanG, b/meanB];
+    // POS projection (simplified)
+    const X = 3 * Cn[0] - 2 * Cn[1];
+    const Y = 1.5 * Cn[0] + Cn[1] - 1.5 * Cn[2];
+    xs.push(X);
+    ys.push(Y);
+  }
+
+  // Combine and detrend roughly
+  const signal = xs.map((x, i) => x - ys[i]);
+  // Simple peak interval estimate after light smoothing
+  const smoothed = [];
+  for (let i = 2; i < signal.length - 2; i++) {
+    smoothed.push((signal[i-2] + signal[i-1] + signal[i] + signal[i+1] + signal[i+2]) / 5);
+  }
+  // Count zero-crossings as rough peak proxy (assume ~30 fps)
+  let crossings = 0;
+  for (let i = 1; i < smoothed.length; i++) {
+    if ((smoothed[i-1] < 0 && smoothed[i] >= 0) || (smoothed[i-1] > 0 && smoothed[i] <= 0)) crossings++;
+  }
+  const durationSec = n / 30;
+  const bpm = (crossings / 2) / durationSec * 60;
+  if (bpm < 40 || bpm > 180) return null;
+  return Math.round(bpm);
+}
+
+async function startScan() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+
+    document.getElementById('start-screen').classList.add('hidden');
+    document.getElementById('scan-screen').classList.remove('hidden');
+
+    secondsLeft = 30;
+    rgbSamples = [];
+    countdownEl.textContent = secondsLeft;
+    progressCircle.style.strokeDashoffset = CIRCUMFERENCE;
+
+    const sampleInterval = setInterval(sampleFrame, 33); // ~30 fps
+
+    timer = setInterval(() => {
+      secondsLeft--;
+      countdownEl.textContent = secondsLeft;
+      const progress = (30 - secondsLeft) / 30;
+      progressCircle.style.strokeDashoffset = CIRCUMFERENCE * (1 - progress);
+
+      if (secondsLeft <= 0) {
+        clearInterval(timer);
+        clearInterval(sampleInterval);
+        finishScan();
+      }
+    }, 1000);
+  } catch (err) {
+    alert('Camera access needed. Please allow and try again.');
+  }
+}
+
+function finishScan() {
+  if (stream) {
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+  }
+  const bpm = computePOS(rgbSamples);
+  if (bpm) {
+    bpmEl.textContent = bpm;
+    qualityNote.textContent = 'Signal quality: estimated from face video';
+  } else {
+    bpmEl.textContent = '--';
+    qualityNote.textContent = 'Signal quality low — try again with better light and less movement';
+  }
+
+  document.getElementById('scan-screen').classList.add('hidden');
+  document.getElementById('result-screen').classList.remove('hidden');
+}
+
+function reset() {
+  document.getElementById('result-screen').classList.add('hidden');
+  document.getElementById('start-screen').classList.remove('hidden');
+  countdownEl.textContent = '30';
+  progressCircle.style.strokeDashoffset = CIRCUMFERENCE;
+  rgbSamples = [];
+}
+
+startBtn.addEventListener('click', startScan);
+doneBtn.addEventListener('click', reset);
+</script>
+</body>
+</html>
