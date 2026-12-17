@@ -32,7 +32,10 @@
   .result h2 { font-size: 48px; margin: 16px 0 8px; }
   .result p { color: #94A3B8; margin-bottom: 24px; }
   .disclaimer { font-size: 12px; color: #64748B; text-align: center; margin-top: 24px; }
-  .hidden { display: none; }
+  .timeline { margin-top: 24px; text-align: left; }
+  .timeline h3 { font-size: 14px; color: #94A3B8; margin-bottom: 8px; }
+  .timeline-item { font-size: 14px; padding: 8px 0; border-bottom: 1px solid #1E293B; display: flex; justify-content: space-between; }
+  .baseline { font-size: 14px; color: #94A3B8; margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -42,6 +45,11 @@
     <p class="subtitle">30-second facial heart rate scan</p>
     <p class="guidance">Sit still in good light. Keep your face inside the orange oval.</p>
     <button class="btn btn-primary" id="start-btn">Start Scan</button>
+    <div id="timeline-preview" class="timeline hidden">
+      <h3>Recent readings</h3>
+      <div id="timeline-list"></div>
+      <p id="baseline-text" class="baseline"></p>
+    </div>
     <p class="disclaimer">For wellness awareness only. Not a medical device.</p>
   </div>
 
@@ -239,31 +247,52 @@ async function startScan() {
   }
 }
 
+function loadTimeline() {
+  try {
+    return JSON.parse(localStorage.getItem('earlysight-timeline') || '[]');
+  } catch { return []; }
+}
+function saveTimeline(list) {
+  localStorage.setItem('earlysight-timeline', JSON.stringify(list.slice(-10)));
+}
+function updateTimelineUI() {
+  const list = loadTimeline();
+  const preview = document.getElementById('timeline-preview');
+  const listEl = document.getElementById('timeline-list');
+  const baseEl = document.getElementById('baseline-text');
+  if (!list.length) { preview.classList.add('hidden'); return; }
+  preview.classList.remove('hidden');
+  listEl.innerHTML = list.slice().reverse().map(item => 
+    `<div class="timeline-item"><span>${item.bpm} bpm</span><span>${new Date(item.ts).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'})}</span></div>`
+  ).join('');
+  const avg = Math.round(list.reduce((s, i) => s + i.bpm, 0) / list.length);
+  baseEl.textContent = `Personal baseline (avg of last ${list.length}): ${avg} bpm`;
+}
 function finishScan() {
-  if (stream) {
-    stream.getTracks().forEach(t => t.stop());
-    stream = null;
-  }
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
   const bpm = computePOS(rgbSamples);
   if (bpm) {
     bpmEl.textContent = bpm;
     qualityNote.textContent = 'Signal quality: estimated from face video';
+    const list = loadTimeline();
+    list.push({ bpm, ts: Date.now() });
+    saveTimeline(list);
   } else {
     bpmEl.textContent = '--';
     qualityNote.textContent = 'Signal quality low — try again with better light and less movement';
   }
-
   document.getElementById('scan-screen').classList.add('hidden');
   document.getElementById('result-screen').classList.remove('hidden');
 }
-
 function reset() {
   document.getElementById('result-screen').classList.add('hidden');
   document.getElementById('start-screen').classList.remove('hidden');
   countdownEl.textContent = '30';
   progressCircle.style.strokeDashoffset = CIRCUMFERENCE;
   rgbSamples = [];
+  updateTimelineUI();
 }
+updateTimelineUI();
 
 startBtn.addEventListener('click', startScan);
 doneBtn.addEventListener('click', reset);
